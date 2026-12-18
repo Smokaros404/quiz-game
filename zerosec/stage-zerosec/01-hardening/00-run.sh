@@ -33,7 +33,10 @@ sed -i \
 	-e 's/^dtoverlay=vc4-kms-v3d/#dtoverlay=vc4-kms-v3d/' \
 	-e 's/^max_framebuffers=2/#max_framebuffers=2/' \
 	"$CFG"
-# Terminate the last line, then add ours under an [all] filter.
+# Terminate the last line, then add ours under an [all] filter (once).
+if grep -qx '# --- ZeroSec (headless) ---' "$CFG"; then
+	sed -i '/^# --- ZeroSec (headless) ---$/,$d' "$CFG"
+fi
 [ -z "$(tail -c1 "$CFG")" ] || echo >> "$CFG"
 if [ "$(grep -E '^[[:space:]]*\[[^]]*\]' "$CFG" | tail -n1 | tr -d '[:space:]')" != "[all]" ]; then
 	printf '\n[all]\n' >> "$CFG"

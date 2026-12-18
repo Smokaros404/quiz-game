@@ -3,7 +3,9 @@
 #
 #   ./build.sh                 build in Docker (recommended)
 #   ./build.sh --native        build directly on a Debian/Ubuntu host (runs sudo)
-#   ./build.sh --continue      resume a failed Docker build
+#   ./build.sh --resume        retry after a failure in ZeroSec's own stage,
+#                              reusing the finished base system (saves ~45 min)
+#   ./build.sh --continue      resume a failed Docker build from the start
 #   ./build.sh --clean         remove a leftover pi-gen container, then build
 #   ./build.sh --prepare-only  set up .build/pi-gen and its config, don't build
 #   ./build.sh -c other.conf   use another config file
@@ -13,6 +15,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONF="${HERE}/build.conf"
 MODE=docker
 CONTINUE=0
+RESUME=0
 CLEAN_CONTAINER=0
 
 die() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -22,10 +25,11 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 		--native) MODE=native ;;
 		--continue) CONTINUE=1 ;;
+		--resume) CONTINUE=1; RESUME=1 ;;
 		--clean) CLEAN_CONTAINER=1 ;;
 		--prepare-only) MODE=prepare ;;
 		-c) shift; CONF="$(realpath "${1:?-c needs a file}")" ;;
-		-h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+		-h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 		*) die "unknown option: $1 (see --help)" ;;
 	esac
 	shift
@@ -91,6 +95,13 @@ elif [ "$ZS_SSH_KEY_ONLY" = 1 ]; then
 fi
 
 mkdir -p "${HERE}/deploy"
+CRED="${HERE}/deploy/credentials.txt"
+# Keep the generated password across rebuilds: a resumed build reuses a
+# user created with it, and the password you already know keeps working.
+if [ -z "$ZS_PASSWORD" ] && [ -f "$CRED" ] && [ "$(sed -n 's/^user: //p' "$CRED")" = "$ZS_USER" ]; then
+	ZS_PASSWORD="$(sed -n 's/^password: //p' "$CRED")"
+	info "reusing the password in deploy/credentials.txt"
+fi
 if [ -z "$ZS_PASSWORD" ]; then
 	# "|| true": head exits after 20 bytes, so tr dies of SIGPIPE, which
 	# pipefail + set -e would turn into a silent exit.
@@ -120,6 +131,11 @@ rm -rf "${PIGEN}/stage-zerosec"
 cp -a "${HERE}/stage-zerosec" "${PIGEN}/stage-zerosec"
 # Only export the ZeroSec image, not the plain Lite image from stage2.
 touch "${PIGEN}/stage2/SKIP_IMAGES"
+if [ "$RESUME" = 1 ]; then
+	# The base system from the failed run is still in the build volume.
+	touch "${PIGEN}/stage0/SKIP" "${PIGEN}/stage1/SKIP" "${PIGEN}/stage2/SKIP"
+	info "resuming: reusing the finished base system (stages 0-2)"
+fi
 
 # The boot-partition settings file is pre-filled from this config.
 ZS_GIT="$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || echo unknown)"
@@ -173,8 +189,10 @@ if [ "$MODE" = docker ]; then
 			info "removing the old pigen_work container"
 			$DOCKER rm -v pigen_work >/dev/null
 		elif [ "$CONTINUE" != 1 ]; then
-			die "a previous build container (pigen_work) exists: rerun with --continue to resume it or --clean to start over"
+			die "a previous build container (pigen_work) exists: rerun with --resume (or --continue) to reuse it, or --clean to start over"
 		fi
+	elif [ "$RESUME" = 1 ]; then
+		die "--resume needs the container of a failed build (pigen_work), and there is none: run ./build.sh"
 	fi
 	info "building in Docker: this takes 1-3 hours, mostly emulating ARM"
 	DOCKER="$DOCKER" CONTINUE="$CONTINUE" PRESERVE_CONTAINER=0 ./build-docker.sh

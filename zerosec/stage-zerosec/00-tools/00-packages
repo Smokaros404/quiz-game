@@ -1,4 +1,4 @@
-nftables fail2ban python3-systemd unattended-upgrades
+nftables fail2ban python3-systemd unattended-upgrades dnsmasq-base
 nmap ncat tcpdump tshark arp-scan netdiscover hping3
 aircrack-ng iw wireless-tools macchanger
 socat netcat-openbsd whois bind9-dnsutils mtr-tiny iperf3 traceroute

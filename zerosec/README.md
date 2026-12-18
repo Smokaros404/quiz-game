@@ -51,10 +51,13 @@ Settings in `build.conf`:
 | `ZS_DISABLE_BLUETOOTH` | `1` | Bluetooth off; frees the UART for the serial console |
 | `ZS_AUTO_UPDATES` | `1` | Daily unattended upgrades, no automatic reboot |
 
-Other build options: `./build.sh --native` (no Docker, on a Debian/Ubuntu host
-with pi-gen's dependencies), `--continue` (resume a failed build), `--clean`
-(discard a failed build's container), `--prepare-only` (set up `.build/pi-gen`
-and stop).
+Other build options: `./build.sh --resume` (after a failure in ZeroSec's own
+stage: reuses the finished base system, saving most of the build time),
+`--continue` (resume a failed build from the start), `--clean` (discard a
+failed build's container), `--native` (no Docker, on a Debian/Ubuntu host with
+pi-gen's dependencies), `--prepare-only` (set up `.build/pi-gen` and stop). A
+generated password is kept in `deploy/credentials.txt` and reused by later
+builds.
 
 The result is `deploy/image_<date>-zerosec-pizerow.img.xz`.
 
@@ -108,6 +111,15 @@ shares its internet connection over that adapter (Windows ICS, macOS Internet
 Sharing, Linux "shared"), the Pi notices and uses it for its own internet
 access. This is Raspberry Pi's own
 [`rpi-usb-gadget`](https://github.com/raspberrypi/rpi-usb-gadget).
+
+**Windows:** rpi-usb-gadget 1.1.0 and later needs no driver. Older versions
+(1.0.x, which the Raspberry Pi archive may still ship; the build log says
+which: `grep rpi-usb-gadget deploy/build.log`) show up in Device Manager as an
+unknown "Raspberry Pi USB Gadget" or "RNDIS" device until you install
+Raspberry Pi's driver from the package's
+[`windows` folder](https://github.com/raspberrypi/rpi-usb-gadget/tree/main/windows).
+macOS and Linux need nothing. Automatic updates move the Pi to the
+driverless version once Raspberry Pi publishes it.
 
 **Over Wi-Fi.** With `WIFI_*` set, `ssh zsadmin@zerosec.local`, or find its
 address in your router. The Pi Zero W has 2.4 GHz Wi-Fi only.
