@@ -1,0 +1,4 @@
+# local settings and build output
+build.conf
+.build/
+deploy/

@@ -1,0 +1,389 @@
+#!/bin/bash
+# zerosec: operator helper for the ZeroSec Raspberry Pi Zero W image.
+# Run "zerosec help" for the commands.
+set -euo pipefail
+
+ARGS=("$@")
+REAL_USER="${SUDO_USER:-$(id -un)}"
+REAL_HOME="$(getent passwd "$REAL_USER" | cut -d: -f6)"
+LOOT="${ZEROSEC_LOOT:-${REAL_HOME}/loot}"
+
+if [ -t 1 ]; then
+	B=$'\e[1m'; DIM=$'\e[2m'; RED=$'\e[31m'; GRN=$'\e[32m'; YEL=$'\e[33m'; CYN=$'\e[36m'; N=$'\e[0m'
+else
+	B=; DIM=; RED=; GRN=; YEL=; CYN=; N=
+fi
+
+die() { printf '%serror:%s %s\n' "$RED" "$N" "$*" >&2; exit 1; }
+note() { printf '%s==>%s %s\n' "$CYN" "$N" "$*"; }
+warn() { printf '%swarning:%s %s\n' "$YEL" "$N" "$*" >&2; }
+need_root() { [ "$(id -u)" -eq 0 ] || exec sudo -- "$0" "${ARGS[@]}"; }
+have() { command -v "$1" >/dev/null 2>&1; }
+stamp() { date +%Y%m%d-%H%M%S; }
+iface_exists() { [ -e "/sys/class/net/$1" ] || die "no interface '$1' (see: ip -br link)"; }
+lootdir() {
+	mkdir -p "${LOOT}/$1"
+	[ "$(id -u)" -ne 0 ] || chown -R "${REAL_USER}:" "$LOOT"
+	printf '%s' "${LOOT}/$1"
+}
+authorized() {
+	printf '%sOnly scan or capture networks you own or are authorized in writing to test.%s\n' "$DIM" "$N"
+}
+active() {
+	if systemctl is-active --quiet "$1" 2>/dev/null; then printf '%son%s' "$GRN" "$N"; else printf '%soff%s' "$RED" "$N"; fi
+}
+
+# ------------------------------------------------------------------ status
+cmd_status() {
+	local model temp mem disk thr fw fwd
+	model="$(tr -d '\0' 2>/dev/null </proc/device-tree/model || echo unknown)"
+	temp="$(awk '{printf "%.1f°C", $1/1000}' /sys/class/thermal/thermal_zone0/temp 2>/dev/null || echo '?')"
+	mem="$(free -m | awk '/^Mem:/ {printf "%d/%d MB used", $3, $2}')"
+	disk="$(df -h / | awk 'NR==2 {printf "%s/%s used (%s)", $3, $2, $5}')"
+	thr=""
+	if have vcgencmd; then
+		thr="$(vcgencmd get_throttled 2>/dev/null | cut -d= -f2 || true)"
+		case "$thr" in
+			""|0x0) thr="" ;;
+			*) thr=" ${YEL}throttled=${thr} (check the power supply)${N}" ;;
+		esac
+	fi
+
+	printf '%s%s%s  %s\n' "$B" "$(hostname)" "$N" "$model"
+	printf '  uptime %s, %s%s, mem %s, disk %s\n' "$(uptime -p | sed 's/^up //')" "$temp" "$thr" "$mem" "$disk"
+
+	printf '\n%sNetwork%s\n' "$B" "$N"
+	ip -br addr show | awk '$1 != "lo" { printf "  %-10s %-8s %s %s\n", $1, $2, $3, $4 }'
+	if have nmcli; then
+		nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device 2>/dev/null |
+			awk -F: '$2=="wifi" || $2=="bridge" { printf "  %-10s %s %s %s\n", $1, $2, $3, ($4 == "" ? "" : "(" $4 ")") }' || true
+	fi
+	printf '  USB link:  laptop reaches this Pi at 10.12.194.1 or %s.local\n' "$(hostname)"
+	if [ -x /usr/local/sbin/zerosec-setup-ap ] && [ "$(id -u)" -eq 0 ]; then
+		printf '  %s\n' "$(/usr/local/sbin/zerosec-setup-ap status 2>/dev/null || true)"
+	fi
+
+	printf '\n%sSecurity%s\n' "$B" "$N"
+	if [ "$(id -u)" -eq 0 ]; then
+		if nft list table inet zerosec >/dev/null 2>&1; then fw="${GRN}on${N}"; else fw="${RED}OFF${N}"; fi
+	else
+		fw="${DIM}(sudo zerosec to check)${N}"
+	fi
+	fwd="$(cat /proc/sys/net/ipv4/ip_forward)"
+	printf '  firewall %s   ssh %s   fail2ban %s   auto-updates %s   ip_forward=%s\n' \
+		"$fw" "$(active ssh)" "$(active fail2ban)" "$(active apt-daily-upgrade.timer)" "$fwd"
+	if [ "$(id -u)" -eq 0 ] && have fail2ban-client; then
+		printf '  ssh bans: %s\n' "$(fail2ban-client status sshd 2>/dev/null | awk -F: '/Currently banned/ {gsub(/[ \t]/,"",$2); print $2}')"
+	fi
+	printf '  loot: %s (%s)\n' "$LOOT" "$(du -sh "$LOOT" 2>/dev/null | cut -f1 || echo empty)"
+}
+
+# ------------------------------------------------------------------ firewall
+set_elems() {
+	local e
+	e="$(nft list set inet zerosec "$1" | tr -d '\n\t "' | sed -n 's/.*elements={\([^}]*\)}.*/\1/p')"
+	printf '%s' "${e:-none}" | sed 's/,/, /g'
+}
+cmd_fw() {
+	local sub="${1:-status}"; shift || true
+	case "$sub" in
+		status)
+			need_root
+			if nft list table inet zerosec >/dev/null 2>&1; then
+				echo "firewall: on"
+				printf 'trusted interfaces: %s\n' "$(set_elems trusted_ifaces)"
+				printf 'open tcp ports: %s\n' "$(set_elems open_tcp)"
+				printf 'open udp ports: %s\n' "$(set_elems open_udp)"
+				nft list chain inet zerosec input | awk '/comment "dropped"/ {print "dropped so far: " $3 " packets"}'
+			else
+				echo "firewall: OFF (sudo zerosec fw on)"
+			fi
+			;;
+		on)
+			need_root
+			nft -f /etc/nftables.conf
+			note "firewall on (runtime openings cleared)"
+			;;
+		off)
+			need_root
+			warn "every port on every interface is now reachable; 'zerosec fw on' or a reboot restores the firewall"
+			nft delete table inet zerosec 2>/dev/null || true
+			;;
+		open|close)
+			need_root
+			local spec="${1:-}" port proto set op
+			[ -n "$spec" ] || die "usage: zerosec fw $sub PORT[/tcp|/udp]"
+			port="${spec%%/*}"; proto="tcp"
+			[[ "$spec" == */* ]] && proto="${spec##*/}"
+			if ! [[ "$port" =~ ^[0-9]+$ ]] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+				die "bad port: $port"
+			fi
+			case "$proto" in tcp|udp) ;; *) die "protocol must be tcp or udp" ;; esac
+			set="open_${proto}"
+			op=add; [ "$sub" = close ] && op=delete
+			nft "$op" element inet zerosec "$set" "{ $port }"
+			note "${port}/${proto} $( [ "$sub" = open ] && echo opened || echo closed ) until reboot"
+			;;
+		trust|untrust)
+			need_root
+			local ifc="${1:-}"
+			[[ "$ifc" =~ ^[A-Za-z0-9_.-]{1,15}$ ]] || die "usage: zerosec fw $sub IFACE"
+			if [ "$sub" = trust ]; then
+				nft add element inet zerosec trusted_ifaces "{ \"$ifc\" }"
+			else
+				nft delete element inet zerosec trusted_ifaces "{ \"$ifc\" }"
+			fi
+			note "$ifc ${sub}ed until reboot"
+			;;
+		*) die "usage: zerosec fw status|on|off|open PORT[/udp]|close PORT[/udp]|trust IFACE|untrust IFACE" ;;
+	esac
+}
+
+# ------------------------------------------------------------------ MAC
+cmd_mac() {
+	local ifc="${1:-}" action="${2:-show}"
+	[ -n "$ifc" ] || die "usage: zerosec mac IFACE [show|random|vendor|reset]"
+	iface_exists "$ifc"
+	case "$action" in
+		show) macchanger -s "$ifc" ;;
+		random|vendor|reset)
+			need_root
+			local flag=-r
+			[ "$action" = vendor ] && flag=-a
+			[ "$action" = reset ] && flag=-p
+			ip link set dev "$ifc" down
+			macchanger "$flag" "$ifc" | tail -n 2
+			ip link set dev "$ifc" up
+			if [ "$ifc" = wlan0 ]; then
+				warn "NetworkManager sets wlan0's MAC per network (WIFI_MAC in zerosec.txt); it may change it back on reconnect"
+			fi
+			;;
+		*) die "usage: zerosec mac IFACE [show|random|vendor|reset]" ;;
+	esac
+}
+
+# ------------------------------------------------------------------ monitor mode
+cmd_monitor() {
+	local ifc="${1:-}" action="${2:-start}" driver phy
+	[ -n "$ifc" ] || die "usage: zerosec monitor IFACE start|stop"
+	iface_exists "$ifc"
+	need_root
+	driver="$(basename "$(readlink -f "/sys/class/net/${ifc}/device/driver" 2>/dev/null)" 2>/dev/null || true)"
+	case "$action" in
+		start)
+			if [ "$driver" = brcmfmac ]; then
+				warn "$ifc is the built-in Broadcom chip: it can't do monitor mode or injection with stock firmware. Use a USB adapter (see the README) and 'zerosec usb host'."
+			fi
+			phy="$(cat "/sys/class/net/${ifc}/phy80211/name" 2>/dev/null)" || die "$ifc is not a Wi-Fi interface"
+			iw phy "$phy" info | grep -A12 'Supported interface modes' | grep -q '\* monitor' ||
+				die "$ifc ($driver) does not list monitor mode"
+			nmcli device set "$ifc" managed no 2>/dev/null || true
+			ip link set "$ifc" down
+			iw dev "$ifc" set type monitor
+			ip link set "$ifc" up
+			note "$ifc in monitor mode ($(iw dev "$ifc" info | awk '/type/ {print $2}'))"
+			authorized
+			;;
+		stop)
+			ip link set "$ifc" down
+			iw dev "$ifc" set type managed
+			ip link set "$ifc" up
+			nmcli device set "$ifc" managed yes 2>/dev/null || true
+			note "$ifc back in managed mode"
+			;;
+		*) die "usage: zerosec monitor IFACE start|stop" ;;
+	esac
+}
+
+# ------------------------------------------------------------------ scanning
+cmd_scan() {
+	local target="${1:-}" profile="${2:-quick}" dir base
+	[ -n "$target" ] || die "usage: zerosec scan TARGET [quick|full|discover]   (TARGET: IP, range or CIDR)"
+	[[ "$target" =~ ^[A-Za-z0-9.:/,_-]+$ ]] || die "bad target: $target"
+	need_root
+	authorized
+	dir="$(lootdir scans)"
+	base="${dir}/$(stamp)-$(printf '%s' "$target" | tr '/:,' '___')"
+	case "$profile" in
+		discover)
+			nmap -sn -T4 -oA "${base}-discover" "$target"
+			;;
+		quick)
+			nmap -sn -T4 -oA "${base}-discover" "$target"
+			nmap -sS -sV --version-light --top-ports 100 --open -T4 -oA "${base}-quick" "$target"
+			;;
+		full)
+			warn "a full TCP scan from a Pi Zero takes a long time; run it inside tmux"
+			nmap -sS -sV -O -p- --open -T4 -oA "${base}-full" "$target"
+			;;
+		*) die "profile must be discover, quick or full" ;;
+	esac
+	chown -R "${REAL_USER}:" "$LOOT"
+	note "results: ${base}-*.{nmap,gnmap,xml}"
+}
+
+# ------------------------------------------------------------------ capture
+cmd_capture() {
+	local ifc="${1:-}" secs="${2:-300}" dir file
+	[ -n "$ifc" ] || die "usage: zerosec capture IFACE [SECONDS] [tcpdump filter...]"
+	shift; shift || true
+	iface_exists "$ifc"
+	[[ "$secs" =~ ^[0-9]+$ ]] || die "SECONDS must be a number"
+	need_root
+	authorized
+	dir="$(lootdir pcap)"
+	file="${dir}/$(stamp)-${ifc}.pcap"
+	note "capturing on $ifc for ${secs}s to $file (ring of 10 x 50 MB to protect the SD card; Ctrl-C stops)"
+	timeout --foreground "$secs" tcpdump -i "$ifc" -n -s 0 -C 50 -W 10 -w "$file" "$@" || true
+	chown -R "${REAL_USER}:" "$LOOT"
+	ls -lh "${file}"* 2>/dev/null || true
+}
+
+# ------------------------------------------------------------------ Wi-Fi client
+cmd_wifi() {
+	local sub="${1:-list}"; shift || true
+	case "$sub" in
+		list|scan) nmcli device wifi rescan 2>/dev/null || true; nmcli device wifi list ;;
+		saved) nmcli -f NAME,TYPE,AUTOCONNECT connection show | awk 'NR==1 || /wifi/' ;;
+		add|connect)
+			need_root
+			[ -n "${1:-}" ] || die "usage: zerosec wifi add SSID   (asks for the password)"
+			nmcli --ask device wifi connect "$1"
+			;;
+		forget)
+			need_root
+			[ -n "${1:-}" ] || die "usage: zerosec wifi forget NAME   (see: zerosec wifi saved)"
+			nmcli connection delete "$1"
+			;;
+		*) die "usage: zerosec wifi list|saved|add SSID|forget NAME" ;;
+	esac
+}
+
+# ------------------------------------------------------------------ setup hotspot
+cmd_ap() {
+	local sub="${1:-status}"
+	need_root
+	case "$sub" in
+		on|off|status) /usr/local/sbin/zerosec-setup-ap "$sub" ;;
+		password)
+			local p1 p2
+			read -r -s -p "hotspot password (8-63 chars): " p1; echo
+			read -r -s -p "again: " p2; echo
+			[ "$p1" = "$p2" ] || die "passwords differ"
+			if [ ${#p1} -lt 8 ] || [ ${#p1} -gt 63 ]; then die "8-63 characters"; fi
+			install -d -m 700 /etc/zerosec
+			(umask 077 && printf '%s\n' "$p1" >/etc/zerosec/ap.psk)
+			note "saved; the hotspot starts at boot when no Wi-Fi network connects (or now: zerosec ap on)"
+			;;
+		disable)
+			rm -f /etc/zerosec/ap.psk
+			/usr/local/sbin/zerosec-setup-ap off >/dev/null 2>&1 || true
+			note "setup hotspot disabled"
+			;;
+		*) die "usage: zerosec ap status|on|off|password|disable" ;;
+	esac
+}
+
+# ------------------------------------------------------------------ USB port role
+cmd_usb() {
+	local sub="${1:-status}"
+	case "$sub" in
+		status)
+			need_root
+			rpi-usb-gadget status
+			;;
+		gadget)
+			need_root
+			rpi-usb-gadget on
+			note "reboot to apply: the data port becomes a network link to your laptop"
+			;;
+		host)
+			need_root
+			warn "this turns off the USB network link: you will need Wi-Fi (or the serial console) to reach the Pi"
+			read -r -p "continue? [y/N] " a
+			[[ "$a" =~ ^[Yy]$ ]] || exit 1
+			rpi-usb-gadget off
+			note "reboot to apply: the data port then takes USB devices (Wi-Fi adapter via an OTG adapter or hub)"
+			;;
+		*) die "usage: zerosec usb status|gadget|host" ;;
+	esac
+}
+
+# ------------------------------------------------------------------ audit / sensor / update
+cmd_audit() {
+	need_root
+	have lynis || die "lynis is not installed"
+	local dir base
+	dir="$(lootdir audit)"
+	base="${dir}/$(stamp)-lynis"
+	note "auditing this system with Lynis (a few minutes on a Pi Zero)"
+	lynis audit system --quick --no-colors --log-file "${base}.log" --report-file "${base}.dat" >/dev/null
+	chown -R "${REAL_USER}:" "$LOOT"
+	grep -E '^hardening_index=' "${base}.dat" | sed 's/hardening_index=/hardening index: /'
+	printf 'warnings: %s, suggestions: %s\n' "$(grep -c '^warning\[\]=' "${base}.dat" || true)" "$(grep -c '^suggestion\[\]=' "${base}.dat" || true)"
+	note "full report: ${base}.log"
+}
+
+cmd_sensor() {
+	local sub="${1:-status}" ifc="${2:-wlan0}"
+	[[ "$ifc" =~ ^[A-Za-z0-9_.-]{1,15}$ ]] || die "bad interface name"
+	need_root
+	systemctl cat arpwatch@.service >/dev/null 2>&1 || die "arpwatch is not installed (optional tool set)"
+	case "$sub" in
+		on) systemctl enable --now "arpwatch@${ifc}.service"; note "watching ARP on ${ifc}: new hosts and MAC changes go to the journal (journalctl -t arpwatch)" ;;
+		off) systemctl disable --now "arpwatch@${ifc}.service" ;;
+		status) systemctl --no-pager status "arpwatch@${ifc}.service" | head -n 5 || true ;;
+		*) die "usage: zerosec sensor on|off|status [IFACE]" ;;
+	esac
+}
+
+cmd_update() {
+	need_root
+	apt-get update
+	apt-get -y full-upgrade
+	apt-get -y autoremove --purge
+	[ ! -f /var/run/reboot-required ] || warn "a reboot is needed to finish the update"
+}
+
+cmd_help() {
+	cat <<EOF
+${B}zerosec${N}: ZeroSec helper ($(head -n1 /etc/zerosec/release 2>/dev/null || echo dev))
+
+  ${B}status${N}                          system, network and security overview (default)
+  ${B}fw${N} status|on|off                 host firewall (nftables)
+  ${B}fw${N} open|close PORT[/udp]         open a port until reboot (listeners, reverse shells)
+  ${B}fw${N} trust|untrust IFACE           treat an interface as a management link
+  ${B}wifi${N} list|saved|add SSID|forget NAME
+  ${B}ap${N} status|on|off|password|disable  setup hotspot (ZeroSec-XXXX, Pi at 10.42.0.1)
+  ${B}usb${N} status|gadget|host           data port: network link to laptop, or USB host
+  ${B}mac${N} IFACE [show|random|vendor|reset]
+  ${B}monitor${N} IFACE start|stop          monitor mode (needs a capable USB Wi-Fi adapter)
+  ${B}scan${N} TARGET [discover|quick|full] nmap, results in ~/loot/scans
+  ${B}capture${N} IFACE [SECONDS] [FILTER]  tcpdump, results in ~/loot/pcap
+  ${B}sensor${N} on|off|status [IFACE]      arpwatch: log new hosts and ARP changes
+  ${B}audit${N}                           Lynis hardening audit, report in ~/loot/audit
+  ${B}update${N}                          apt full-upgrade
+
+Settings can also be changed offline: edit zerosec.txt on the SD card's boot partition.
+Only test networks and systems you own or have written permission to test.
+EOF
+}
+
+cmd="${1:-status}"
+shift || true
+case "$cmd" in
+	status) cmd_status ;;
+	fw|firewall) cmd_fw "$@" ;;
+	mac) cmd_mac "$@" ;;
+	monitor|mon) cmd_monitor "$@" ;;
+	scan) cmd_scan "$@" ;;
+	capture|cap) cmd_capture "$@" ;;
+	wifi) cmd_wifi "$@" ;;
+	ap|hotspot) cmd_ap "$@" ;;
+	usb) cmd_usb "$@" ;;
+	audit) cmd_audit ;;
+	sensor) cmd_sensor "$@" ;;
+	update|upgrade) cmd_update ;;
+	help|-h|--help) cmd_help ;;
+	*) cmd_help >&2; exit 2 ;;
+esac

@@ -1,0 +1,81 @@
+#!/bin/bash
+# zerosec-setup-ap: setup hotspot for headless access.
+#
+#   zerosec-setup-ap auto     at boot: wait for a Wi-Fi client connection,
+#                             start the hotspot if none comes up
+#   zerosec-setup-ap on|off|status
+#
+# The hotspot is "ZeroSec-XXXX" (last 4 hex digits of the Wi-Fi MAC), WPA2,
+# password from /etc/zerosec/ap.psk; the Pi is 10.42.0.1 and hands out
+# addresses by DHCP (NetworkManager "shared" mode).
+set -euo pipefail
+
+PSK_FILE=/etc/zerosec/ap.psk
+CON=zerosec-ap
+IFACE="${ZS_AP_IFACE:-wlan0}"
+WAIT="${ZS_AP_WAIT:-90}"
+
+wifi_connected() {
+	nmcli -t -f DEVICE,TYPE,STATE device 2>/dev/null | grep -q "^${IFACE}:wifi:connected$"
+}
+ap_active() {
+	nmcli -t -f NAME connection show --active 2>/dev/null | grep -qx "$CON"
+}
+
+ap_on() {
+	[ -s "$PSK_FILE" ] || { echo "no hotspot password: set AP_PSK in zerosec.txt or run 'zerosec ap password'" >&2; exit 1; }
+	[ -e "/sys/class/net/${IFACE}" ] || { echo "no ${IFACE} interface" >&2; exit 1; }
+	local psk suffix ssid
+	psk="$(head -n1 "$PSK_FILE")"
+	suffix="$(tr -d ':' <"/sys/class/net/${IFACE}/address" | tail -c 5 | tr 'a-f' 'A-F')"
+	ssid="ZeroSec-${suffix}"
+
+	nmcli connection delete "$CON" >/dev/null 2>&1 || true
+	nmcli connection add type wifi ifname "$IFACE" con-name "$CON" ssid "$ssid" \
+		connection.autoconnect no \
+		wifi.mode ap wifi.band bg wifi.channel 6 \
+		wifi.cloned-mac-address permanent \
+		ipv4.method shared ipv4.addresses 10.42.0.1/24 \
+		ipv6.method disabled \
+		wifi-sec.key-mgmt wpa-psk wifi-sec.proto rsn \
+		wifi-sec.pairwise ccmp wifi-sec.group ccmp \
+		wifi-sec.psk "$psk" >/dev/null
+	# Hotspot clients get DHCP/DNS/SSH from the Pi (see /etc/nftables.conf).
+	nft add element inet zerosec trusted_ifaces "{ \"${IFACE}\" }" 2>/dev/null || true
+	nmcli connection up "$CON" >/dev/null
+	echo "hotspot ${ssid} is up: join it and ssh to 10.42.0.1"
+	logger -t zerosec "setup hotspot ${ssid} started"
+}
+
+ap_off() {
+	nmcli connection down "$CON" >/dev/null 2>&1 || true
+	nmcli connection delete "$CON" >/dev/null 2>&1 || true
+	nft delete element inet zerosec trusted_ifaces "{ \"${IFACE}\" }" 2>/dev/null || true
+	# Let NetworkManager rejoin a known network.
+	nmcli device connect "$IFACE" >/dev/null 2>&1 || true
+	echo "hotspot off"
+}
+
+case "${1:-status}" in
+	auto)
+		[ -s "$PSK_FILE" ] || exit 0
+		[ -e "/sys/class/net/${IFACE}" ] || exit 0
+		for _ in $(seq "$WAIT"); do
+			wifi_connected && exit 0
+			sleep 1
+		done
+		wifi_connected && exit 0
+		logger -t zerosec "no Wi-Fi connection after ${WAIT}s: starting the setup hotspot"
+		ap_on
+		;;
+	on) ap_on ;;
+	off) ap_off ;;
+	status)
+		if ap_active; then
+			echo "hotspot: on ($(nmcli -g 802-11-wireless.ssid connection show "$CON")), Pi at 10.42.0.1"
+		else
+			echo "hotspot: off$( [ -s "$PSK_FILE" ] || echo ' (no password set)')"
+		fi
+		;;
+	*) echo "usage: $0 auto|on|off|status" >&2; exit 2 ;;
+esac

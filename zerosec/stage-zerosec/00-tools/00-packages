@@ -1,0 +1,6 @@
+nftables fail2ban python3-systemd unattended-upgrades
+nmap ncat tcpdump tshark arp-scan netdiscover hping3
+aircrack-ng iw wireless-tools macchanger
+socat netcat-openbsd whois bind9-dnsutils mtr-tiny iperf3 traceroute
+python3-scapy lynis
+tmux git jq

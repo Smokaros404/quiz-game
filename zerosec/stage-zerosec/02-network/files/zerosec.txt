@@ -1,0 +1,42 @@
+# ZeroSec settings
+#
+# Edit this file on the SD card's boot partition (it shows up on any
+# computer), put the card back in the Pi and power it on. Each setting is
+# applied at boot, then this file is reset to this blank template so that
+# passwords don't stay on the card. What happened is written to
+# zerosec-setup.log next to this file.
+#
+# Format: KEY=value, one per line. Quotes around the value are optional.
+# Leave a value empty to keep the current setting. Don't put comments on
+# the same line as a value: "#" can be part of a password.
+
+# Two-letter Wi-Fi country code (US, GB, DE, GR...). Wi-Fi stays off until set.
+WIFI_COUNTRY=
+
+# Wi-Fi network to join. Leave WIFI_PSK empty for an open network.
+# Adding a second network later keeps the first; the Pi joins whichever is in range.
+WIFI_SSID=
+WIFI_PSK=
+# yes if the network doesn't broadcast its name
+WIFI_HIDDEN=no
+# MAC address the Pi shows to this network:
+#   stable    = random, but the same every time for this network (default, private)
+#   random    = new random address on every connection
+#   permanent = the chip's real address (needed if the AP filters MACs)
+WIFI_MAC=stable
+
+# Setup hotspot password (8-63 characters). When set, the Pi opens a hotspot
+# named ZeroSec-XXXX if no Wi-Fi network connects within 90 seconds of boot.
+# SSH to 10.42.0.1 from a device on that hotspot.
+AP_PSK=
+
+# New hostname (reach the Pi as <hostname>.local)
+HOSTNAME=
+
+# SSH public key to add for the login user (the whole "ssh-ed25519 AAAA..." line)
+SSH_PUBKEY=
+# yes = refuse SSH password logins once a key is installed
+SSH_KEY_ONLY=
+
+# New password for the login user
+USER_PASSWORD=

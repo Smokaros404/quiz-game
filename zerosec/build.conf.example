@@ -1,0 +1,63 @@
+# ZeroSec build configuration
+# Copy to build.conf, edit, then run ./build.sh
+# Values are read by bash: keep the quotes.
+
+# ---------------------------------------------------------------------------
+# Login
+# ---------------------------------------------------------------------------
+# Username created in the image (lowercase letters, digits, - and _).
+ZS_USER="zsadmin"
+
+# Password for ZS_USER (also used for sudo). Leave empty to generate a random
+# one; it is printed at the end of the build and saved to deploy/credentials.txt.
+ZS_PASSWORD=""
+
+# SSH public key for ZS_USER. Strongly recommended. Paste the whole line
+# ("ssh-ed25519 AAAA... you@laptop") or point ZS_SSH_PUBKEY_FILE at a .pub file.
+ZS_SSH_PUBKEY=""
+ZS_SSH_PUBKEY_FILE=""
+
+# 1 = SSH accepts keys only (password logins refused). Needs a key above.
+ZS_SSH_KEY_ONLY=1
+
+# ---------------------------------------------------------------------------
+# Identity and locale
+# ---------------------------------------------------------------------------
+ZS_HOSTNAME="zerosec"
+ZS_TIMEZONE="Etc/UTC"
+ZS_LOCALE="en_US.UTF-8"
+ZS_KEYMAP="us"
+ZS_KEYBOARD_LAYOUT="English (US)"
+
+# ---------------------------------------------------------------------------
+# Wi-Fi (all optional here: they can also be set after flashing, in
+# zerosec.txt on the boot partition)
+# ---------------------------------------------------------------------------
+# Two-letter country code, e.g. US, GB, DE, GR. Wi-Fi stays blocked until set.
+ZS_WIFI_COUNTRY=""
+# Network to join on first boot. Empty PSK = open network.
+ZS_WIFI_SSID=""
+ZS_WIFI_PSK=""
+# Password (8-63 chars) for the fallback setup hotspot "ZeroSec-XXXX", started
+# when no Wi-Fi network connects within 90 s of boot. Empty = no hotspot.
+ZS_AP_PSK=""
+
+# ---------------------------------------------------------------------------
+# Contents
+# ---------------------------------------------------------------------------
+# 1 = also install the optional tools in
+#     stage-zerosec/00-tools/files/tools-optional.list (each is skipped if the
+#     distribution doesn't carry it). 0 = core tools only (smaller image).
+ZS_OPTIONAL_TOOLS=1
+# 1 = turn Bluetooth off (frees the PL011 UART for a GPIO serial console).
+ZS_DISABLE_BLUETOOTH=1
+# 1 = install security updates automatically every day (no auto-reboot).
+ZS_AUTO_UPDATES=1
+
+# ---------------------------------------------------------------------------
+# Build source. The Pi Zero W is ARMv6: it needs the 32-bit (armhf) pi-gen
+# "master" branch. Do not use the arm64 branch.
+# ---------------------------------------------------------------------------
+PIGEN_REPO="https://github.com/RPi-Distro/pi-gen.git"
+PIGEN_REF="master"
+RELEASE="trixie"

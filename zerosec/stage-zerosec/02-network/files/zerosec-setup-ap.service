@@ -1,0 +1,13 @@
+[Unit]
+Description=ZeroSec: setup hotspot when no Wi-Fi network connects
+ConditionPathExists=/etc/zerosec/ap.psk
+After=NetworkManager.service nftables.service zerosec-settings.service
+Wants=NetworkManager.service
+
+[Service]
+# simple, not oneshot: boot must not wait for the 90 s Wi-Fi timeout.
+Type=simple
+ExecStart=/usr/local/sbin/zerosec-setup-ap auto
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,59 @@
+# Optional ZeroSec tools. One package per line; '#' starts a comment.
+# Each is installed on its own, and one the distribution doesn't carry is
+# skipped (listed in /etc/zerosec/skipped-packages.txt on the image).
+# Remember the Pi Zero W has 512 MB of RAM and one slow core.
+
+# --- Discovery and scanning
+masscan
+fping
+nbtscan
+onesixtyone
+snmp
+ipcalc
+sipcalc
+ndiff
+
+# --- Wireless (needs a monitor-mode USB adapter: the built-in chip can't)
+wifite
+reaver
+bully
+pixiewps
+hcxdumptool
+hcxtools
+kismet
+wavemon
+
+# --- Network analysis / MITM labs
+bettercap
+dsniff
+ettercap-text-only
+ngrep
+tcpflow
+p0f
+iptraf-ng
+nethogs
+bmon
+arpwatch
+proxychains4
+
+# --- Services and web
+smbclient
+ldap-utils
+python3-impacket
+sslscan
+testssl.sh
+nikto
+sqlmap
+gobuster
+ffuf
+dirb
+
+# --- Credentials (lab use; cracking on a Pi Zero is slow)
+hydra
+john
+crunch
+
+# --- Host integrity / defensive
+rkhunter
+chkrootkit
+debsums

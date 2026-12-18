@@ -1,0 +1,10 @@
+// ZeroSec: Raspberry Pi OS (32-bit) gets its updates from the Raspbian and
+// Raspberry Pi archives, which Debian's default origin patterns don't match.
+Unattended-Upgrade::Origins-Pattern {
+	"site=raspbian.raspberrypi.com,n=${distro_codename}";
+	"site=archive.raspberrypi.com,n=${distro_codename}";
+};
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+Unattended-Upgrade::Remove-Unused-Dependencies "true";
+Unattended-Upgrade::Automatic-Reboot "false";
+Unattended-Upgrade::MinimalSteps "true";

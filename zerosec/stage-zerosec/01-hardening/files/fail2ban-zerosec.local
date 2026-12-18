@@ -1,0 +1,16 @@
+# ZeroSec fail2ban settings
+[DEFAULT]
+backend = systemd
+banaction = nftables-multiport
+banaction_allports = nftables-allports
+# Never ban the USB management link or the setup hotspot.
+ignoreip = 127.0.0.1/8 ::1 10.12.194.0/28 10.42.0.0/24
+
+[sshd]
+enabled = true
+mode = aggressive
+maxretry = 4
+findtime = 10m
+bantime = 1h
+bantime.increment = true
+bantime.maxtime = 1w
