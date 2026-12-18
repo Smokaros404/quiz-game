@@ -15,11 +15,17 @@ CON=zerosec-ap
 IFACE="${ZS_AP_IFACE:-wlan0}"
 WAIT="${ZS_AP_WAIT:-90}"
 
+# Output captured first: with pipefail, "nmcli | grep -q" can report a
+# false "no" when grep exits early and nmcli gets SIGPIPE.
 wifi_connected() {
-	nmcli -t -f DEVICE,TYPE,STATE device 2>/dev/null | grep -q "^${IFACE}:wifi:connected$"
+	local out
+	out="$(nmcli -t -f DEVICE,TYPE,STATE device 2>/dev/null || true)"
+	grep -q "^${IFACE}:wifi:connected$" <<<"$out"
 }
 ap_active() {
-	nmcli -t -f NAME connection show --active 2>/dev/null | grep -qx "$CON"
+	local out
+	out="$(nmcli -t -f NAME connection show --active 2>/dev/null || true)"
+	grep -qx "$CON" <<<"$out"
 }
 
 ap_on() {

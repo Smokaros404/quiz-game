@@ -92,7 +92,9 @@ fi
 
 mkdir -p "${HERE}/deploy"
 if [ -z "$ZS_PASSWORD" ]; then
-	ZS_PASSWORD="$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 20)"
+	# "|| true": head exits after 20 bytes, so tr dies of SIGPIPE, which
+	# pipefail + set -e would turn into a silent exit.
+	ZS_PASSWORD="$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c 20 || true)"
 	umask 077
 	printf 'user: %s\npassword: %s\n' "$ZS_USER" "$ZS_PASSWORD" >"${HERE}/deploy/credentials.txt"
 	umask 022
@@ -166,7 +168,7 @@ if [ "$MODE" = docker ]; then
 	command -v docker >/dev/null || die "docker not found (install Docker, or use --native on Debian/Ubuntu)"
 	DOCKER=docker
 	docker ps >/dev/null 2>&1 || DOCKER="sudo docker"
-	if $DOCKER ps -a --filter name='^pigen_work$' -q | grep -q .; then
+	if [ -n "$($DOCKER ps -a --filter name='^pigen_work$' -q)" ]; then
 		if [ "$CLEAN_CONTAINER" = 1 ]; then
 			info "removing the old pigen_work container"
 			$DOCKER rm -v pigen_work >/dev/null
