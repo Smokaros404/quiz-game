@@ -175,7 +175,7 @@ cmd_monitor() {
 				warn "$ifc is the built-in Broadcom chip: it can't do monitor mode or injection with stock firmware. Use a USB adapter (see the README) and 'zerosec usb host'."
 			fi
 			phy="$(cat "/sys/class/net/${ifc}/phy80211/name" 2>/dev/null)" || die "$ifc is not a Wi-Fi interface"
-			iw phy "$phy" info | grep -A12 'Supported interface modes' | grep -q '\* monitor' ||
+			grep -A12 'Supported interface modes' <<<"$(iw phy "$phy" info)" | grep -q '\* monitor' ||
 				die "$ifc ($driver) does not list monitor mode"
 			nmcli device set "$ifc" managed no 2>/dev/null || true
 			ip link set "$ifc" down
