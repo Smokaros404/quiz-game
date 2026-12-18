@@ -5,7 +5,7 @@ ConditionPathExists=/boot/firmware/zerosec.txt
 RequiresMountsFor=/boot/firmware
 # Before networking and SSH, so new Wi-Fi profiles, keys and SSH settings
 # are picked up when those start.
-Before=network-pre.target NetworkManager.service ssh.service zerosec-setup-ap.service
+Before=network-pre.target NetworkManager.service ssh.service fail2ban.service zerosec-setup-ap.service
 Wants=network-pre.target
 
 [Service]

@@ -103,6 +103,15 @@ nmcli --offline connection add type ethernet ifname usb0 con-name 'USB Gadget (c
 	ipv6.method disabled > "$D/USB Gadget (client).nmconnection"
 chmod 600 "$D/USB Gadget (shared).nmconnection" "$D/USB Gadget (client).nmconnection"
 CHROOT
+	# 1.0.x stamps the board serial into the g_ether options when it is
+	# installed, reading /proc/cpuinfo, which in the build chroot is the
+	# build host's: the option is left empty. Drop it; g_ether then works
+	# without one (update.d/001 stamps the real serial on a running Pi).
+	G_CONF="${R}/usr/lib/modprobe.d/g_ether.conf"
+	if [ -f "$G_CONF" ]; then
+		sed -i -E 's/[[:space:]]+iSerialNumber=([^[:space:]]*<serial>[^[:space:]]*|)([[:space:]]|$)/\2/' "$G_CONF"
+		log "g_ether options: $(cat "$G_CONF")"
+	fi
 	GADGET_UNITS="rpi-usb-gadget-ics.service"
 else
 	GADGET_UNITS="rpi-usb-gadget.service rpi-usb-gadget-ics.service"

@@ -40,3 +40,7 @@ SSH_KEY_ONLY=
 
 # New password for the login user
 USER_PASSWORD=
+
+# yes = lift every fail2ban SSH block, if you locked yourself out.
+# (Also done automatically when SSH_PUBKEY or USER_PASSWORD is set here.)
+UNBAN=

@@ -60,7 +60,7 @@ yes_no() { case "${1,,}" in y|yes|true|1|on) echo yes ;; *) echo no ;; esac; }
 
 # Only the blank template (or values equal to the defaults) present: nothing to do.
 has_work=0
-for k in WIFI_COUNTRY WIFI_SSID WIFI_PSK AP_PSK HOSTNAME SSH_PUBKEY SSH_KEY_ONLY USER_PASSWORD; do
+for k in WIFI_COUNTRY WIFI_SSID WIFI_PSK AP_PSK HOSTNAME SSH_PUBKEY SSH_KEY_ONLY USER_PASSWORD UNBAN; do
 	[ -n "$(get "$k")" ] && has_work=1
 done
 [ "$has_work" = 1 ] || exit 0
@@ -239,12 +239,30 @@ apply_password() {
 	fi
 }
 
+# ---------------------------------------------------------------- fail2ban
+# Runs before fail2ban starts (see zerosec-settings.service), so removing
+# its database drops every stored ban: someone holding the SD card already
+# controls the Pi, and this is how its owner gets back in.
+apply_unban() {
+	local db="${ZS_F2B_DB:-/var/lib/fail2ban/fail2ban.sqlite3}"
+	if [ "$(yes_no "$(get UNBAN)")" != yes ] && [ -z "$(get SSH_PUBKEY)" ] && [ -z "$(get USER_PASSWORD)" ]; then
+		return 0
+	fi
+	if [ -e "$db" ]; then
+		rm -f "$db"
+		APPLIED+=("fail2ban: all SSH blocks lifted")
+	elif [ "$(yes_no "$(get UNBAN)")" = yes ]; then
+		APPLIED+=("fail2ban: no blocks to lift")
+	fi
+}
+
 apply_hostname
 apply_country
 apply_wifi
 apply_ap
 apply_ssh_key
 apply_password
+apply_unban
 
 if [ -n "$(get WIFI_SSID)" ] && [ -z "$(get WIFI_COUNTRY)" ] && ! grep -q 'cfg80211.ieee80211_regdom=' "${BOOT}/cmdline.txt" 2>/dev/null; then
 	log "WARNING: no WIFI_COUNTRY has been set yet, so Wi-Fi stays blocked"

@@ -238,8 +238,11 @@ before the firewall, so it doesn't get in their way. Programs that listen for
 connections (reverse shells, rogue services) need `zerosec fw open PORT`.
 
 **SSH**: keys only (when built with a key), no root login, 3 tries per
-connection, banner, fail2ban bans after 4 failures (1 h, growing for repeat
-offenders). The USB and hotspot subnets are never banned.
+connection, banner, fail2ban blocks an address after 6 failed logins in
+10 minutes (10 min at first, doubling for repeat offenders, at most a day).
+A key that's refused doesn't count, so a client with the wrong key can't
+lock you out. The USB and hotspot subnets are never blocked; `UNBAN=yes` in
+`zerosec.txt` lifts every block.
 
 **System**: kernel pointer and dmesg restrictions, ptrace scope, hardened BPF
 JIT, protected links/FIFOs, no ICMP redirects or source routing, loose
@@ -253,6 +256,9 @@ random one per network (set `WIFI_MAC=permanent` in `zerosec.txt` if an
 access point filters MACs), plus IPv6 privacy addresses. The setup hotspot
 password and Wi-Fi keys are erased from the boot partition after use and kept
 only root-readable on the Pi.
+
+**Wi-Fi power saving** is off: on the Pi Zero W it makes the Pi unreachable
+for seconds at a time.
 
 **Physical access** to the SD card or the serial pins is full access: anyone
 can edit `zerosec.txt` or log in on the console with the password. Keep the
@@ -288,6 +294,7 @@ pi-gen's conventions for stage directories are described in its
 | `zerosec.local` doesn't resolve | Use `10.12.194.1` over USB. Windows needs Bonjour or a recent build for `.local` |
 | Wi-Fi doesn't connect | Read `zerosec-setup.log` on the boot partition. `WIFI_COUNTRY` must be set once. 2.4 GHz networks only |
 | Locked out of SSH | Put the card in a computer, set `SSH_PUBKEY` and/or `USER_PASSWORD` and `SSH_KEY_ONLY=no` in `zerosec.txt`, boot |
-| Banned by fail2ban | Wait an hour, or connect over USB (never banned) and `sudo fail2ban-client unban --all` |
+| `Connection refused` after failed logins (blocked by fail2ban) | Wait 10 minutes, connect over USB (never blocked), or put `UNBAN=yes` in `zerosec.txt` on the SD card and boot |
+| Pi drops off Wi-Fi, `.local` stops resolving | Wi-Fi power saving: off in images built after 2026-12-19; on older ones run `sudo zerosec self-update` and reboot. Meanwhile use the router's name (`zerosec.home`/`zerosec.lan`) or the IP |
 | Build fails on a package | Move it from `00-packages` to `tools-optional.list` |
 | Throttling warning in `zerosec status` | The power supply or cable is too weak: use 5 V / 1.2 A or more |

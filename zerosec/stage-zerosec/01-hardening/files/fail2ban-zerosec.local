@@ -8,9 +8,14 @@ ignoreip = 127.0.0.1/8 ::1 10.12.194.0/28 10.42.0.0/24
 
 [sshd]
 enabled = true
-mode = aggressive
-maxretry = 4
+# "normal" counts real login failures (bad password, invalid user). It does
+# not count a client that disconnects after its key is refused, which
+# "aggressive" did: that locked out the owner after two typos.
+mode = normal
+maxretry = 6
 findtime = 10m
-bantime = 1h
+# First ban 10 minutes, doubling for repeat offenders, at most a day.
+bantime = 10m
 bantime.increment = true
-bantime.maxtime = 1w
+bantime.maxtime = 1d
+# Locked out anyway? Put UNBAN=yes in zerosec.txt on the SD card and boot.
