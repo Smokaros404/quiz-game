@@ -345,6 +345,12 @@ cmd_update() {
 	[ ! -f /var/run/reboot-required ] || warn "a reboot is needed to finish the update"
 }
 
+cmd_self_update() {
+	need_root
+	[ -x /usr/local/sbin/zerosec-update ] || die "zerosec-update is missing: this image predates self-update (rebuild once)"
+	exec /usr/local/sbin/zerosec-update "$@"
+}
+
 cmd_help() {
 	cat <<EOF
 ${B}zerosec${N}: ZeroSec helper ($(head -n1 /etc/zerosec/release 2>/dev/null || echo dev))
@@ -362,7 +368,8 @@ ${B}zerosec${N}: ZeroSec helper ($(head -n1 /etc/zerosec/release 2>/dev/null || 
   ${B}capture${N} IFACE [SECONDS] [FILTER]  tcpdump, results in ~/loot/pcap
   ${B}sensor${N} on|off|status [IFACE]      arpwatch: log new hosts and ARP changes
   ${B}audit${N}                           Lynis hardening audit, report in ~/loot/audit
-  ${B}update${N}                          apt full-upgrade
+  ${B}update${N}                          apt full-upgrade (Raspberry Pi OS and tools)
+  ${B}self-update${N} [--check]             update ZeroSec itself from its git repository
 
 Settings can also be changed offline: edit zerosec.txt on the SD card's boot partition.
 Only test networks and systems you own or have written permission to test.
@@ -384,6 +391,7 @@ case "$cmd" in
 	audit) cmd_audit ;;
 	sensor) cmd_sensor "$@" ;;
 	update|upgrade) cmd_update ;;
+	self-update|selfupdate) cmd_self_update "$@" ;;
 	help|-h|--help) cmd_help ;;
 	*) cmd_help >&2; exit 2 ;;
 esac

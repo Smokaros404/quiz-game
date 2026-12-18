@@ -55,6 +55,14 @@ ZS_DISABLE_BLUETOOTH=1
 ZS_AUTO_UPDATES=1
 
 # ---------------------------------------------------------------------------
+# "zerosec self-update" on the Pi downloads ZeroSec updates from this git
+# repository and branch (https only). Empty = the GitHub repository and
+# branch this folder was cloned from.
+# ---------------------------------------------------------------------------
+ZS_UPDATE_REPO=""
+ZS_UPDATE_REF=""
+
+# ---------------------------------------------------------------------------
 # Build source. The Pi Zero W is ARMv6: it needs the 32-bit (armhf) pi-gen
 # "master" branch. Do not use the arm64 branch.
 # ---------------------------------------------------------------------------

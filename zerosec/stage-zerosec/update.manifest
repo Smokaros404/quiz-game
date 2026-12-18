@@ -1,0 +1,25 @@
+# Files "zerosec self-update" installs on a running Pi.
+# Keep this in step with what the stage scripts install.
+#
+# source (relative to stage-zerosec/)   destination   mode   [if-present]
+# "if-present": only update the file when it already exists on the Pi
+# (it depends on a build option, e.g. ZS_AUTO_UPDATES).
+
+03-cli/files/zerosec                         /usr/local/bin/zerosec                          755
+03-cli/files/zerosec-update                  /usr/local/sbin/zerosec-update                  755
+02-network/files/zerosec-apply-settings      /usr/local/sbin/zerosec-apply-settings          755
+02-network/files/zerosec-setup-ap            /usr/local/sbin/zerosec-setup-ap                755
+02-network/files/zerosec-settings.service    /etc/systemd/system/zerosec-settings.service    644
+02-network/files/zerosec-setup-ap.service    /etc/systemd/system/zerosec-setup-ap.service    644
+02-network/files/NetworkManager-zerosec.conf /etc/NetworkManager/conf.d/90-zerosec.conf      644
+02-network/files/zerosec.txt                 /usr/share/zerosec/zerosec.txt                  644
+01-hardening/files/sshd-zerosec.conf         /etc/ssh/sshd_config.d/10-zerosec.conf          644
+01-hardening/files/sysctl-zerosec.conf       /etc/sysctl.d/90-zerosec.conf                   644
+01-hardening/files/modprobe-zerosec.conf     /etc/modprobe.d/zerosec-blacklist.conf          644
+01-hardening/files/nftables.conf             /etc/nftables.conf                              755
+01-hardening/files/fail2ban-zerosec.local    /etc/fail2ban/jail.d/zerosec.local              644
+01-hardening/files/journald-zerosec.conf     /etc/systemd/journald.conf.d/zerosec.conf       644
+01-hardening/files/issue.net                 /etc/issue.net                                  644
+01-hardening/files/motd                      /etc/motd                                       644
+01-hardening/files/20auto-upgrades           /etc/apt/apt.conf.d/20auto-upgrades             644    if-present
+01-hardening/files/52zerosec-unattended-upgrades /etc/apt/apt.conf.d/52zerosec-unattended-upgrades 644 if-present

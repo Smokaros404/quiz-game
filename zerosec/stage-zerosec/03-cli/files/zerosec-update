@@ -1,0 +1,278 @@
+#!/bin/bash
+# zerosec-update: update ZeroSec's own files on a running Pi from its git
+# repository, without rebuilding or reflashing. Run through
+# "sudo zerosec self-update [--check]".
+#
+#   1. downloads the configured branch (/etc/zerosec/update.conf)
+#   2. installs changed files listed in stage-zerosec/update.manifest,
+#      keeping a backup of everything it replaces
+#   3. checks SSH and firewall configs; on error, puts the backups back
+#   4. installs packages added to the build's package lists
+#   5. runs new one-time steps from stage-zerosec/update.d/
+#   6. reloads only the services whose files changed
+#
+# Settings, Wi-Fi profiles, SSH keys, passwords and ~/loot are not touched.
+# Packages from Raspberry Pi OS update separately (zerosec update, or the
+# daily automatic updates).
+#
+# Everything sits in main(): bash reads scripts while running them, and this
+# script may replace itself.
+
+main() {
+	set -euo pipefail
+	umask 022
+
+	local ROOT="${ZS_ROOT:-}"        # tests install into a scratch root
+	local TESTING="${ZS_TESTING:-0}" # 1 = don't touch services or packages
+	local STATE="${ROOT}/etc/zerosec"
+	local CONF="${STATE}/update.conf"
+	local LOG="${ROOT}/var/log/zerosec-update.log"
+	local CHECK_ONLY=0 FORCE=0
+
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--check) CHECK_ONLY=1 ;;
+			--force) FORCE=1 ;;
+			-h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
+			*) echo "unknown option: $1" >&2; return 2 ;;
+		esac
+		shift
+	done
+
+	if [ "$TESTING" != 1 ] && [ "$(id -u)" -ne 0 ]; then
+		echo "run as root: sudo zerosec self-update" >&2
+		return 1
+	fi
+
+	local B="" G="" Y="" R="" N=""
+	if [ -t 1 ]; then B=$'\e[1m'; G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m'; N=$'\e[0m'; fi
+	say() { printf '%s==>%s %s\n' "$G" "$N" "$*"; }
+	warn() { printf '%swarning:%s %s\n' "$Y" "$N" "$*" >&2; }
+	die() { printf '%serror:%s %s\n' "$R" "$N" "$*" >&2; exit 1; }
+	logline() { mkdir -p "$(dirname "$LOG")"; printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$LOG"; }
+
+	# ------------------------------------------------------------ config
+	[ -f "$CONF" ] || die "no ${CONF}: this image predates self-update, or it was removed"
+	local REPO="" REF="" SUBDIR=""
+	local line key val
+	while IFS= read -r line || [ -n "$line" ]; do
+		[[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+		[[ "$line" =~ ^([A-Z_]+)=(.*)$ ]] || continue
+		key="${BASH_REMATCH[1]}"; val="${BASH_REMATCH[2]}"
+		val="${val#\"}"; val="${val%\"}"
+		case "$key" in
+			ZS_UPDATE_REPO) REPO="$val" ;;
+			ZS_UPDATE_REF) REF="$val" ;;
+			ZS_UPDATE_SUBDIR) SUBDIR="$val" ;;
+		esac
+	done <"$CONF"
+	[ -n "$REPO" ] || die "ZS_UPDATE_REPO is empty in ${CONF}"
+	[ -n "$REF" ] || REF=main
+	case "$REPO" in
+		https://*) ;;
+		file://*|/*) [ "$TESTING" = 1 ] || die "ZS_UPDATE_REPO must be an https:// URL" ;;
+		*) die "ZS_UPDATE_REPO must be an https:// URL (got: ${REPO})" ;;
+	esac
+	[[ "$REF" =~ ^[A-Za-z0-9._/-]+$ ]] || die "bad ZS_UPDATE_REF: ${REF}"
+	[[ "$SUBDIR" =~ ^[A-Za-z0-9._/-]*$ ]] || die "bad ZS_UPDATE_SUBDIR: ${SUBDIR}"
+
+	local CURRENT=""
+	[ ! -f "${STATE}/installed-commit" ] || CURRENT="$(head -n1 "${STATE}/installed-commit")"
+
+	# ------------------------------------------------------------ download
+	# Global, not local: the EXIT trap runs after main has returned.
+	WORK="$(mktemp -d /tmp/zerosec-update.XXXXXX)"
+	trap 'rm -rf "$WORK"' EXIT
+	say "checking ${REPO} (${REF})"
+	git -c advice.detachedHead=false clone -q --depth 50 --branch "$REF" "$REPO" "${WORK}/repo" ||
+		die "could not download the update (network, repository or branch name)"
+	local NEW SRC
+	NEW="$(git -C "${WORK}/repo" rev-parse HEAD)"
+	SRC="${WORK}/repo/${SUBDIR:+${SUBDIR}/}stage-zerosec"
+	[ -f "${SRC}/update.manifest" ] || die "the downloaded branch has no ${SUBDIR:+${SUBDIR}/}stage-zerosec/update.manifest"
+
+	if [ "$NEW" = "$CURRENT" ] && [ "$FORCE" != 1 ]; then
+		say "ZeroSec is up to date (${NEW:0:7})"
+		return 0
+	fi
+
+	echo
+	if [ -n "$CURRENT" ] && git -C "${WORK}/repo" cat-file -e "${CURRENT}^{commit}" 2>/dev/null; then
+		printf '%sChanges since %s:%s\n' "$B" "${CURRENT:0:7}" "$N"
+		git -C "${WORK}/repo" log --format='  %h %s' "${CURRENT}..${NEW}" -- "${SUBDIR:-.}" | head -n 30
+	else
+		printf '%sLatest changes (installed: %s):%s\n' "$B" "${CURRENT:0:7}" "$N"
+		git -C "${WORK}/repo" log --format='  %h %s' -n 10 -- "${SUBDIR:-.}"
+	fi
+	echo
+
+	# ------------------------------------------------------------ plan
+	local -a SRCS=() DESTS=() MODES=()
+	local src dest mode flag
+	while read -r src dest mode flag; do
+		[[ -z "$src" || "$src" == \#* ]] && continue
+		[[ "$dest" == /* && "$dest" != *..* ]] || die "manifest: bad destination '${dest}'"
+		[[ "$mode" =~ ^[0-7]{3,4}$ ]] || die "manifest: bad mode '${mode}' for ${dest}"
+		[ -f "${SRC}/${src}" ] || die "manifest: ${src} is missing from the download"
+		if [ "${flag:-}" = if-present ] && [ ! -e "${ROOT}${dest}" ]; then
+			continue
+		fi
+		if [ -f "${ROOT}${dest}" ] && cmp -s "${SRC}/${src}" "${ROOT}${dest}"; then
+			continue
+		fi
+		SRCS+=("$src"); DESTS+=("$dest"); MODES+=("$mode")
+	done <"${SRC}/update.manifest"
+
+	# New packages: entries that are in the new lists but weren't in the
+	# lists this Pi was built or last updated with.
+	local -a NEW_PKGS=() NEW_OPT=()
+	local pkg
+	installed() {
+		[ "$TESTING" != 1 ] || return 1
+		dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'ok installed'
+	}
+	# shellcheck disable=SC2013 # one or more package names per line
+	for pkg in $(grep -Ev '^[[:space:]]*(#|$)' "${SRC}/00-tools/00-packages"); do
+		[ -f "${STATE}/packages.list" ] && grep -qxF "$pkg" "${STATE}/packages.list" && continue
+		installed "$pkg" && continue
+		NEW_PKGS+=("$pkg")
+	done
+	while read -r pkg _; do
+		[[ -z "$pkg" || "$pkg" == \#* ]] && continue
+		[ -f "${STATE}/tools-optional.list" ] && grep -qxF "$pkg" "${STATE}/tools-optional.list" && continue
+		installed "$pkg" && continue
+		NEW_OPT+=("$pkg")
+	done <"${SRC}/00-tools/files/tools-optional.list"
+
+	local -a STEPS=()
+	local step
+	if [ -d "${SRC}/update.d" ]; then
+		for step in "${SRC}"/update.d/[0-9]*.sh; do
+			[ -f "$step" ] || continue
+			[ -f "${STATE}/update-steps.done" ] && grep -qxF "$(basename "$step")" "${STATE}/update-steps.done" && continue
+			STEPS+=("$step")
+		done
+	fi
+
+	if [ ${#DESTS[@]} -eq 0 ] && [ ${#NEW_PKGS[@]} -eq 0 ] && [ ${#NEW_OPT[@]} -eq 0 ] && [ ${#STEPS[@]} -eq 0 ]; then
+		say "no file on this Pi needs changing"
+	fi
+	local i
+	for i in "${!DESTS[@]}"; do echo "  update  ${DESTS[$i]}"; done
+	[ ${#NEW_PKGS[@]} -eq 0 ] || echo "  install ${NEW_PKGS[*]}"
+	[ ${#NEW_OPT[@]} -eq 0 ] || echo "  install (optional) ${NEW_OPT[*]}"
+	for step in "${STEPS[@]}"; do echo "  run     update.d/$(basename "$step")"; done
+
+	if [ "$CHECK_ONLY" = 1 ]; then
+		echo
+		say "check only: run 'sudo zerosec self-update' to install"
+		return 0
+	fi
+
+	# ------------------------------------------------------------ install files
+	local BACKUP
+	BACKUP="${ROOT}/var/backups/zerosec/$(date +%Y%m%d-%H%M%S)"
+	local -a CHANGED=()
+	restore() {
+		local d
+		warn "putting the previous files back from ${BACKUP}"
+		for d in "${CHANGED[@]}"; do
+			if [ -e "${BACKUP}${d}" ]; then
+				cp -a "${BACKUP}${d}" "${ROOT}${d}"
+			else
+				rm -f "${ROOT}${d}"
+			fi
+		done
+	}
+
+	for i in "${!DESTS[@]}"; do
+		dest="${DESTS[$i]}"
+		if [ -e "${ROOT}${dest}" ]; then
+			mkdir -p "$(dirname "${BACKUP}${dest}")"
+			cp -a "${ROOT}${dest}" "${BACKUP}${dest}"
+		fi
+		mkdir -p "$(dirname "${ROOT}${dest}")"
+		# Write next to the target, then rename: never a half-written file.
+		install -m "${MODES[$i]}" "${SRC}/${SRCS[$i]}" "${ROOT}${dest}.zs-new"
+		mv -f "${ROOT}${dest}.zs-new" "${ROOT}${dest}"
+		CHANGED+=("$dest")
+	done
+
+	# shellcheck disable=SC2053 # $1 is a glob pattern on purpose
+	changed() { local p; for p in "${CHANGED[@]}"; do [[ "$p" == $1 ]] && return 0; done; return 1; }
+
+	# ------------------------------------------------------------ validate
+	if [ "$TESTING" != 1 ] && [ ${#CHANGED[@]} -gt 0 ]; then
+		local ok=1
+		if changed '/etc/ssh/*'; then
+			mkdir -p /run/sshd
+			/usr/sbin/sshd -t || { warn "the new SSH configuration doesn't pass 'sshd -t'"; ok=0; }
+		fi
+		if changed /etc/nftables.conf; then
+			nft -c -f /etc/nftables.conf || { warn "the new firewall rules don't load"; ok=0; }
+		fi
+		if [ "$ok" != 1 ]; then
+			restore
+			logline "FAILED ${CURRENT:0:7} -> ${NEW:0:7}: validation, rolled back"
+			die "update not applied; nothing was changed"
+		fi
+	fi
+
+	# ------------------------------------------------------------ packages
+	if [ "$TESTING" != 1 ] && { [ ${#NEW_PKGS[@]} -gt 0 ] || [ ${#NEW_OPT[@]} -gt 0 ]; }; then
+		say "installing new packages"
+		apt-get update -qq || warn "apt-get update failed"
+		for pkg in "${NEW_PKGS[@]}" "${NEW_OPT[@]}"; do
+			if DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$pkg" </dev/null; then
+				echo "  installed ${pkg}"
+			else
+				warn "could not install ${pkg} (not in the repository?)"
+				echo "$pkg" >>"${STATE}/skipped-packages.txt"
+			fi
+		done
+	fi
+	grep -Ev '^[[:space:]]*(#|$)' "${SRC}/00-tools/00-packages" | tr -s ' \t' '\n' | grep . >"${STATE}/packages.list"
+	grep -Ev '^[[:space:]]*(#|$)' "${SRC}/00-tools/files/tools-optional.list" | awk '{print $1}' >"${STATE}/tools-optional.list"
+
+	# ------------------------------------------------------------ one-time steps
+	for step in "${STEPS[@]}"; do
+		say "running update.d/$(basename "$step")"
+		if [ "$TESTING" = 1 ] || (cd "$SRC" && ZS_STAGE_DIR="$SRC" bash "$step"); then
+			basename "$step" >>"${STATE}/update-steps.done"
+		else
+			warn "update.d/$(basename "$step") failed; it will run again next time"
+		fi
+	done
+
+	# ------------------------------------------------------------ reload
+	if [ "$TESTING" != 1 ] && [ ${#CHANGED[@]} -gt 0 ]; then
+		changed '/etc/systemd/*' && systemctl daemon-reload
+		changed '/etc/sysctl.d/*' && sysctl -q --system
+		if changed '/etc/ssh/*'; then systemctl reload ssh || warn "ssh reload failed"; fi
+		if changed /etc/nftables.conf; then
+			# Reload only our table; keep wlan0 trusted while the hotspot is up.
+			nft -f /etc/nftables.conf
+			if /usr/local/sbin/zerosec-setup-ap status 2>/dev/null | grep -q '^hotspot: on'; then
+				nft add element inet zerosec trusted_ifaces '{ "wlan0" }' || true
+			fi
+			warn "firewall reloaded: ports opened with 'zerosec fw open' are closed again"
+		fi
+		if changed '/etc/fail2ban/*'; then fail2ban-client reload >/dev/null || warn "fail2ban reload failed"; fi
+		if changed '/etc/NetworkManager/*'; then nmcli general reload conf || true; fi
+		if changed '/etc/systemd/journald.conf.d/*'; then systemctl restart systemd-journald || true; fi
+		if changed '/etc/modprobe.d/*'; then echo "  module blacklist changes apply after a reboot"; fi
+	fi
+
+	printf '%s\n' "$NEW" >"${STATE}/installed-commit"
+	logline "updated ${CURRENT:0:7} -> ${NEW:0:7}: ${#CHANGED[@]} file(s), $(( ${#NEW_PKGS[@]} + ${#NEW_OPT[@]} )) package(s), ${#STEPS[@]} step(s)"
+	echo
+	if [ ${#CHANGED[@]} -gt 0 ]; then
+		say "ZeroSec updated to ${NEW:0:7}; replaced files are backed up in ${BACKUP#"$ROOT"}"
+	else
+		say "ZeroSec updated to ${NEW:0:7}"
+	fi
+	return 0
+}
+
+main "$@"
+exit $?
