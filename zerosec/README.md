@@ -164,10 +164,43 @@ Security
 | `zerosec usb gadget\|host` | Data port: network link to a laptop, or host for USB devices (reboot) |
 | `zerosec sensor on wlan0` | arpwatch: logs new devices and ARP changes (spoofing) |
 | `zerosec audit` | Lynis hardening audit, report in `~/loot/audit` |
-| `zerosec update` | Full system upgrade |
+| `zerosec update` | Full system upgrade (Raspberry Pi OS and tools) |
+| `zerosec self-update [--check]` | Update ZeroSec itself from its git repository (see below) |
 
 Run long jobs inside `tmux` so they survive a dropped SSH session. The login
 user is in the `wireshark` group, so `tshark`/`dumpcap` capture without sudo.
+
+### Updating
+
+There are two kinds of update:
+
+* **Raspberry Pi OS and the tools** (kernel, nmap, …) come from Raspberry
+  Pi's package servers. Security updates install by themselves every day;
+  `sudo zerosec update` installs everything now.
+* **ZeroSec itself** (the `zerosec` command, firewall rules, hardening
+  settings, scripts) comes from this git repository:
+
+  ```bash
+  sudo zerosec self-update --check   # what would change
+  sudo zerosec self-update           # install it
+  ```
+
+  It downloads the branch the image was built from (set in
+  `/etc/zerosec/update.conf`; `ZS_UPDATE_REPO`/`ZS_UPDATE_REF` in
+  `build.conf`), replaces the files listed in
+  [`stage-zerosec/update.manifest`](stage-zerosec/update.manifest) that
+  changed, installs packages newly added to the package lists, and runs new
+  one-time steps from [`stage-zerosec/update.d/`](stage-zerosec/update.d/).
+  Replaced files are backed up in `/var/backups/zerosec/`. If the new SSH or
+  firewall configuration fails its check, the old files are put back and
+  nothing changes. Wi-Fi, keys, passwords and `~/loot` are never touched. A
+  history is kept in `/var/log/zerosec-update.log`.
+
+  Only a rebuild changes the base system itself (Debian version, partitions).
+
+Self-update runs code from the repository as root, so whoever can push to
+that branch controls every Pi that updates from it. Point `ZS_UPDATE_REPO` at
+a repository only you can push to, and keep it HTTPS.
 
 ### Wi-Fi monitor mode needs a USB adapter
 
@@ -235,8 +268,10 @@ zerosec/
     ├── 00-tools/               core packages, debconf answers, optional tools list
     ├── 01-hardening/           SSH, sysctl, nftables, fail2ban, updates, config.txt
     ├── 02-network/             USB gadget, zerosec.txt, setup hotspot, NM defaults
-    ├── 03-cli/                 the zerosec command
-    └── 04-finalise/            release file, groups, ~/loot, cleanup
+    ├── 03-cli/                 the zerosec command and zerosec-update
+    ├── 04-finalise/            release file, groups, ~/loot, self-update state
+    ├── update.manifest         files that "zerosec self-update" installs
+    └── update.d/               one-time steps for self-update
 ```
 
 To add packages, edit `stage-zerosec/00-tools/00-packages` (build fails if one
